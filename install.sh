@@ -1,122 +1,129 @@
 #!/bin/bash
 # ============================================================
-# ARTEX 增强版 · 一键部署脚本（全新 Ubuntu/Debian 服务器）
+# ARTEX 0.4.8 一键部署脚本（全新 Ubuntu/Debian 服务器，root 执行）
 #
-# 用法（在服务器 root 下执行一条命令）：
+# 用法：
 #   curl -fsSL https://raw.githubusercontent.com/yingzi-max/artex-enhanced/main/install.sh | bash
-#
 # 或手动：
 #   git clone https://github.com/yingzi-max/artex-enhanced && cd artex-enhanced && bash install.sh
 #
-# 完成后输出：网站地址 / 账号 / 管理密码（密码只打印一次，同时存文件）
+# 完成后输出：访问链接（含门控）/ 门控密码 / admin 密码 / 机器码
+# 注意：本版本需要「机器码 → 授权码」激活（找发码人按本机机器码签发）。
 # ============================================================
 set -euo
 
 PORT=${PORT:-8787}
-APP_DIR=/opt/artex2
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PG_PASS="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
-ADMIN_PASS="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)"
-CRED_FILE="$APP_DIR/credentials.txt"
+PKG_URL=${PKG_URL:-https://github.com/yingzi-max/artex-enhanced/releases/download/v0.4.8/ARTEX-0.4.8-linux-x64.tar.gz}
+APP_NAME=ARTEX-0.4.8-linux-x64
+APP_DIR=/opt/$APP_NAME
+CRED_FILE=/opt/artex048-creds.txt
 
 log() { printf '\033[1;32m[install]\033[0m %s\n' "$*"; }
 
-# ---------- 1. 装 Docker ----------
-if ! command -v docker >/dev/null 2>&1; then
-  log "安装 Docker…"
-  export DEBIAN_FRONTEND=noninteractive
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
+# ---------- 1. 下载 + 解压 ----------
+if [ ! -x "$APP_DIR/artex" ]; then
+  log "下载 ARTEX 0.4.8 包（约 580MB）…"
+  curl -fL "$PKG_URL" -o /tmp/artex048.tar.gz
+  log "解压到 /opt …"
+  mkdir -p /opt
+  tar -xzf /tmp/artex048.tar.gz -C /opt
+  rm -f /tmp/artex048.tar.gz
 fi
-docker info >/dev/null 2>&1 || { echo "docker 不可用"; exit 1; }
-log "Docker OK"
+cd "$APP_DIR"
+chmod +x *.sh artex 2>/dev/null || true
+log "包就绪: $APP_DIR"
 
-# ---------- 2. 起 PostgreSQL ----------
-# 一键部署语义 = 全新实例：清掉旧容器与数据卷（重复执行会重置数据库！）
-docker rm -f artex-pg >/dev/null 2>&1 || true
-docker volume rm artex-pgdata >/dev/null 2>&1 || true
-docker run -d --name artex-pg --restart=always \
-  -e POSTGRES_PASSWORD="$PG_PASS" \
-  -e POSTGRES_DB=artex \
-  -p 127.0.0.1:5432:5432 \
-  -v artex-pgdata:/var/lib/postgresql/data \
-  postgres:16-alpine >/dev/null
-for i in $(seq 1 30); do
-  docker exec artex-pg pg_isready -U postgres >/dev/null 2>&1 && break
-  sleep 1
-done
-log "PostgreSQL ready"
-
-# ---------- 3. 部署程序 ----------
-mkdir -p "$APP_DIR"
-if [ -f "$SCRIPT_DIR/artex" ] && [ "$SCRIPT_DIR" != "$APP_DIR" ]; then
-  cp "$SCRIPT_DIR/artex" "$APP_DIR/artex"
-  cp -r "$SCRIPT_DIR/skills" "$APP_DIR/skills" 2>/dev/null || true
-  cp -r "$SCRIPT_DIR/wordlists" "$APP_DIR/wordlists" 2>/dev/null || true
-  cp -r "$SCRIPT_DIR/kb" "$APP_DIR/kb" 2>/dev/null || true
-elif [ ! -f "$APP_DIR/artex" ]; then
-  log "下载发布包…"
-  curl -fsSL "https://raw.githubusercontent.com/yingzi-max/artex-enhanced/main/artex-release.tar.gz" -o /tmp/artex-release.tar.gz
-  tar -xzf /tmp/artex-release.tar.gz -C "$APP_DIR"
+# ---------- 2. 装依赖 ----------
+# install-deps.sh 结尾那步 psql '\gexec' 在部分环境会语法报错导致建库失败，先手工建库兜底
+log "安装系统依赖（PostgreSQL/nmap/JDK/Python/Chromium/Node）…"
+bash install-deps.sh || log "install-deps.sh 有报错，继续（下面兜底）"
+if command -v psql >/dev/null 2>&1; then
+  runuser -u postgres -- createdb -O postgres artex 2>/dev/null || true
 fi
-chmod +x "$APP_DIR/artex"
 
-# ---------- 4. systemd 服务（重启自拉起） ----------
-cat > /etc/systemd/system/artex.service <<EOF
+# ---------- 3. 对齐 config.json 里的数据库密码 ----------
+if [ -f .pgpass.generated ] && [ -f config.json ]; then
+  PG_PASS=$(head -1 .pgpass.generated | cut -d: -f5)
+  python3 - "$PG_PASS" <<'PY' 2>/dev/null || true
+import json, sys
+p = sys.argv[1]
+try:
+    cfg = json.load(open('config.json'))
+    cfg.setdefault('database', {})['password'] = p
+    json.dump(cfg, open('config.json', 'w'), ensure_ascii=False, indent=2)
+    print('config.json password aligned')
+except Exception as e:
+    print('config align skipped:', e)
+PY
+fi
+
+# ---------- 4. systemd 服务 ----------
+cat > /etc/systemd/system/artex048.service <<EOF
 [Unit]
-Description=ARTEX enhanced pentest platform
-After=docker.service network.target
+Description=ARTEX 0.4.8 autonomous pentest platform
+After=network.target postgresql.service
 [Service]
 WorkingDirectory=$APP_DIR
-Environment=ARTEX_PG_DSN=postgres://postgres:$PG_PASS@127.0.0.1:5432/artex?sslmode=disable
-ExecStart=$APP_DIR/start.sh -addr :$PORT -data $APP_DIR/data
+ExecStart=/bin/bash $APP_DIR/start.sh -addr 0.0.0.0:$PORT
 Restart=on-failure
 RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now artex >/dev/null 2>&1 || true
-systemctl restart artex
-for i in $(seq 1 30); do
+systemctl enable --now artex048 >/dev/null 2>&1 || true
+systemctl restart artex048
+for i in $(seq 1 40); do
   curl -sf -o /dev/null "http://127.0.0.1:$PORT/" && break
   sleep 1
 done
+log "服务已启动"
 
-# ---------- 5. 初始化管理员密码（只首次） ----------
+# ---------- 5. 初始化 admin 密码（仅首次） ----------
 sleep 3
-INIT_RESP=$(curl -sf -X POST "http://127.0.0.1:$PORT/api/auth/init" \
-  -H 'Content-Type: application/json' \
-  -d "{\"password\":\"$ADMIN_PASS\"}" 2>/dev/null || echo "")
-if echo "$INIT_RESP" | grep -q '"token"'; then
-  echo "已设置管理密码"
-else
-  log "管理密码已存在（重复部署时保留旧密码，见 $CRED_FILE 或重置）"
-  ADMIN_PASS="(已保留旧密码，见 $APP_DIR/credentials.txt 或 /api/auth/change-password)"
+GATE=$(cat data/gate.path 2>/dev/null || true)
+if [ -z "$GATE" ]; then
+  GATE=""
+  log "未读到 data/gate.path（若绑定 0.0.0.0 会自动启用门控）"
+fi
+ADMIN_PASS=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)
+INIT_RESP=$(curl -sf -X POST "http://127.0.0.1:$PORT${GATE}/api/auth/init" \
+  -H 'Content-Type: application/json' -d "{\"password\":\"$ADMIN_PASS\"}" 2>/dev/null || echo "")
+if ! echo "$INIT_RESP" | grep -q '"token"'; then
+  ADMIN_PASS="(已存在，沿用旧密码)"
 fi
 
-# ---------- 6. 输出交付信息 ----------
-mkdir -p "$APP_DIR"
-cat > "$CRED_FILE" <<EOF
-网站: http://$(curl -sf https://api.ipify.org || echo "服务器IP"):$PORT
-账号: ARTEX
-密码: $ADMIN_PASS
-数据库: postgres://postgres:$PG_PASS@127.0.0.1:5432/artex
-EOF
+# ---------- 6. 拿机器码 + 输出 ----------
+TOKEN=$(echo "$INIT_RESP" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+MACHINE=""
+if [ -n "$TOKEN" ]; then
+  STATUS=$(curl -sf "http://127.0.0.1:$PORT${GATE}/api/license/status" -H "Authorization: Bearer $TOKEN" 2>/dev/null || true)
+  MACHINE=$(echo "$STATUS" | sed -n 's/.*"machine":"\([^"]*\)".*/\1/p')
+fi
 PUBLIC_IP=$(curl -sf https://api.ipify.org || echo "服务器IP")
+GATE_TOKEN=$(echo "$GATE" | sed 's#.*/g-##')
+cat > "$CRED_FILE" <<EOF
+访问链接: http://$PUBLIC_IP:$PORT$GATE#k=$GATE_TOKEN
+门控密码: $GATE_TOKEN
+admin 密码: $ADMIN_PASS
+机器码: $MACHINE
+EOF
+chmod 600 "$CRED_FILE"
 cat <<SUMMARY
 ============================================
- ✅ ARTEX 增强版部署完成
+ ✅ ARTEX 0.4.8 部署完成
 ============================================
- 网站 : http://$PUBLIC_IP:$PORT
- 账号 : ARTEX
- 密码 : $ADMIN_PASS
+ 访问链接 : http://$PUBLIC_IP:$PORT$GATE#k=$GATE_TOKEN
+ 门控密码 : $GATE_TOKEN
+ admin密码: $ADMIN_PASS
+ 机器码   : $MACHINE
 --------------------------------------------
- 首次登录后：
- 1. 系统 → LLM → 新建渠道（OpenAI 格式填 key）
- 2. 功能 → 任务 → 新建任务（填目标即可自动开打）
+ 首次使用：
+ 1. 打开上面的链接（必须带 /g-xxx 门控路径）
+ 2. 登录后用「系统 → LLM」配模型
+ 3. 激活：UI 提示「需要激活」→ 把机器码发给发码人换授权码 → 粘贴激活
  凭证已保存: $CRED_FILE
- 查看状态 : systemctl status artex
- 查看日志 : journalctl -u artex -f
+ 服务管理 : systemctl status artex048
+ 日志     : tail -f /opt/artex048.log
 ============================================
 SUMMARY
