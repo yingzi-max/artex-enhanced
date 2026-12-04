@@ -3,10 +3,10 @@
 # ARTEX 增强版 · 一键部署脚本（全新 Ubuntu/Debian 服务器）
 #
 # 用法（在服务器 root 下执行一条命令）：
-#   curl -fsSL https://raw.githubusercontent.com/<YOUR_GIT>/<REPO>/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/yingzi-max/artex-enhanced/main/install.sh | bash
 #
 # 或手动：
-#   git clone <YOUR_GIT>/<REPO> && cd <REPO> && bash install.sh
+#   git clone https://github.com/yingzi-max/artex-enhanced && cd artex-enhanced && bash install.sh
 #
 # 完成后输出：网站地址 / 账号 / 管理密码（密码只打印一次，同时存文件）
 # ============================================================
