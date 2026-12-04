@@ -93,12 +93,19 @@ if ! echo "$INIT_RESP" | grep -q '"token"'; then
   ADMIN_PASS="(已存在，沿用旧密码)"
 fi
 
-# ---------- 6. 拿机器码 + 输出 ----------
+# ---------- 6. 拿机器码 + 可选自动激活 + 输出 ----------
 TOKEN=$(echo "$INIT_RESP" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 MACHINE=""
+ACT_RESULT=""
 if [ -n "$TOKEN" ]; then
   STATUS=$(curl -sf "http://127.0.0.1:$PORT${GATE}/api/license/status" -H "Authorization: Bearer $TOKEN" 2>/dev/null || true)
   MACHINE=$(echo "$STATUS" | sed -n 's/.*"machine":"\([^"]*\)".*/\1/p')
+  # 如果调用方带了 ACTIVATION_CODE，自动激活（码不写死进仓库）
+  if [ -n "${ACTIVATION_CODE:-}" ]; then
+    ACT_RESULT=$(curl -sf -X POST "http://127.0.0.1:$PORT${GATE}/api/license/activate" \
+      -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+      -d "{\"code\":\"$ACTIVATION_CODE\"}" 2>/dev/null || echo '{"error":"activate request failed"}')
+  fi
 fi
 PUBLIC_IP=$(curl -sf https://api.ipify.org || echo "服务器IP")
 GATE_TOKEN=$(echo "$GATE" | sed 's#.*/g-##')
@@ -107,6 +114,7 @@ cat > "$CRED_FILE" <<EOF
 门控密码: $GATE_TOKEN
 admin 密码: $ADMIN_PASS
 机器码: $MACHINE
+激活结果: ${ACT_RESULT:-未激活（未提供 ACTIVATION_CODE）}
 EOF
 chmod 600 "$CRED_FILE"
 cat <<SUMMARY
@@ -117,11 +125,12 @@ cat <<SUMMARY
  门控密码 : $GATE_TOKEN
  admin密码: $ADMIN_PASS
  机器码   : $MACHINE
+ 激活     : ${ACT_RESULT:-未激活（未提供 ACTIVATION_CODE）}
 --------------------------------------------
  首次使用：
  1. 打开上面的链接（必须带 /g-xxx 门控路径）
  2. 登录后用「系统 → LLM」配模型
- 3. 激活：UI 提示「需要激活」→ 把机器码发给发码人换授权码 → 粘贴激活
+ 3. 未激活时：UI 提示「需要激活」→ 把机器码发给发码人换授权码 → 粘贴激活
  凭证已保存: $CRED_FILE
  服务管理 : systemctl status artex048
  日志     : tail -f /opt/artex048.log
