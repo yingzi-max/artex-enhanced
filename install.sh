@@ -56,7 +56,7 @@ if [ -f "$SCRIPT_DIR/artex" ] && [ "$SCRIPT_DIR" != "$APP_DIR" ]; then
   cp -r "$SCRIPT_DIR/kb" "$APP_DIR/kb" 2>/dev/null || true
 elif [ ! -f "$APP_DIR/artex" ]; then
   log "下载发布包…"
-  curl -fsSL "https://raw.githubusercontent.com/<YOUR_GIT>/<REPO>/main/artex-release.tar.gz" -o /tmp/artex-release.tar.gz
+  curl -fsSL "https://raw.githubusercontent.com/yingzi-max/artex-enhanced/main/artex-release.tar.gz" -o /tmp/artex-release.tar.gz
   tar -xzf /tmp/artex-release.tar.gz -C "$APP_DIR"
 fi
 chmod +x "$APP_DIR/artex"
